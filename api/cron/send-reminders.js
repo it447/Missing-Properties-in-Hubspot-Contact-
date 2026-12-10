@@ -5,6 +5,10 @@
 //   10:00am ET -> reminder 3 (final, escalates to Dijah + Elena)
 // The "Unowned" deal-has-no-owner alert to Elena rides the 9:00am slot.
 //
+// SAL is excluded from what these reminders report missing (still tracked
+// and shown in the "By AE" UI — just not something Slack chases). A
+// contact missing only SAL gets no Slack reminder at all.
+//
 // Scheduled via vercel.json's `crons` at every UTC time that could
 // correspond to one of these three ET slots under EDT or EST (Vercel Cron
 // has no timezone/DST awareness). Some entries only do real work for half
@@ -33,6 +37,11 @@ import { buildReminderMessage, buildUnownedDealMessage } from '../_slackTemplate
 const ESCALATION_EMAILS = ['dijah@scalearmy.com', 'elena@scalearmy.com']
 const ELENA_EMAIL = 'elena@scalearmy.com'
 const MAX_REMINDERS = 3
+
+// SAL is tracked and shown in the "By AE" UI, but isn't something these
+// Slack reminders should chase — excluded here only, not from the
+// underlying missingContactProps data everything else reads.
+const SLACK_EXCLUDED_PROPS = new Set(['sal'])
 
 // Minutes-since-midnight for each reminder tier's Eastern time slot, and
 // how many minutes of drift either side still counts as "that slot" (a
@@ -136,6 +145,15 @@ export default async function handler(req, res) {
       let aeSlackId
       for (const record of group.records) {
         const dealId = record.deal?.dealId || null
+
+        // Drop SAL from what Slack is told is "missing" — if that's the
+        // only thing missing, there's nothing left to remind about here,
+        // so skip entirely (no message, no reminder-state write, and not
+        // marked active below — a stale counter from before this filter
+        // existed gets cleared out by the cleanup pass further down).
+        const slackMissingProps = record.missingContactProps.filter((p) => !SLACK_EXCLUDED_PROPS.has(p))
+        if (slackMissingProps.length === 0) continue
+
         activeKeys.add(reminderKey(record.contactId, dealId))
 
         if (summary.aeReminders >= limit) continue
@@ -165,7 +183,7 @@ export default async function handler(req, res) {
           contactUrl: record.hubspotUrl,
           dealName: record.deal?.name || null,
           dealUrl: record.deal?.hubspotUrl || null,
-          missingContactProps: record.missingContactProps,
+          missingContactProps: slackMissingProps,
         })
 
         try {
